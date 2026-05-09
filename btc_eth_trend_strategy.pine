@@ -1,0 +1,98 @@
+//@version=5
+// =====================================================================
+// BTC/ETH Trend + Momentum Strategy with ATR Risk Management
+// ---------------------------------------------------------------------
+// Logic:
+//   LONG  when fast EMA crosses ABOVE slow EMA, RSI > 50, price > 200 EMA
+//   SHORT when fast EMA crosses BELOW slow EMA, RSI < 50, price < 200 EMA
+//   Stop loss  = entry -/+ ATR * slMult
+//   Take profit = entry +/- ATR * tpMult  (risk:reward configurable)
+//   Optional trailing stop using ATR.
+// Recommended timeframe: 1H or 4H on BTCUSDT / ETHUSDT
+// =====================================================================
+
+strategy("BTC/ETH Trend+Momentum (ATR)", overlay=true,
+         initial_capital=10000,
+         default_qty_type=strategy.percent_of_equity,
+         default_qty_value=10,
+         commission_type=strategy.commission.percent,
+         commission_value=0.04,
+         slippage=2,
+         pyramiding=0,
+         calc_on_every_tick=false,
+         process_orders_on_close=true)
+
+// ------------------------- Inputs ------------------------------------
+grpTrend  = "Trend"
+emaFastLen = input.int(21,  "Fast EMA",  minval=2,  group=grpTrend)
+emaSlowLen = input.int(55,  "Slow EMA",  minval=3,  group=grpTrend)
+emaTrendLen= input.int(200, "Trend EMA", minval=10, group=grpTrend)
+
+grpMom = "Momentum"
+rsiLen     = input.int(14,  "RSI Length",  minval=2, group=grpMom)
+rsiBullMin = input.float(50, "RSI min for LONG",  group=grpMom)
+rsiBearMax = input.float(50, "RSI max for SHORT", group=grpMom)
+
+grpRisk = "Risk Management"
+atrLen     = input.int(14,   "ATR Length", minval=2, group=grpRisk)
+slMult     = input.float(1.5, "Stop Loss x ATR",  step=0.1, group=grpRisk)
+tpMult     = input.float(3.0, "Take Profit x ATR", step=0.1, group=grpRisk)
+useTrail   = input.bool(false, "Use ATR Trailing Stop", group=grpRisk)
+trailMult  = input.float(2.0, "Trail x ATR", step=0.1, group=grpRisk)
+
+grpDir = "Direction"
+allowLong  = input.bool(true,  "Allow Long",  group=grpDir)
+allowShort = input.bool(true,  "Allow Short", group=grpDir)
+
+grpFilter = "Session / Filters"
+useDateFilter = input.bool(false, "Limit by Date Range", group=grpFilter)
+startDate = input.time(timestamp("2023-01-01"), "Start", group=grpFilter)
+endDate   = input.time(timestamp("2030-01-01"), "End",   group=grpFilter)
+inWindow  = not useDateFilter or (time >= startDate and time <= endDate)
+
+// ------------------------- Indicators --------------------------------
+emaFast  = ta.ema(close, emaFastLen)
+emaSlow  = ta.ema(close, emaSlowLen)
+emaTrend = ta.ema(close, emaTrendLen)
+rsi      = ta.rsi(close, rsiLen)
+atr      = ta.atr(atrLen)
+
+// ------------------------- Conditions --------------------------------
+crossUp   = ta.crossover(emaFast, emaSlow)
+crossDown = ta.crossunder(emaFast, emaSlow)
+
+longCond  = allowLong  and crossUp   and rsi > rsiBullMin and close > emaTrend and inWindow
+shortCond = allowShort and crossDown and rsi < rsiBearMax and close < emaTrend and inWindow
+
+// ------------------------- Plots -------------------------------------
+plot(emaFast,  "EMA Fast",  color=color.new(color.aqua, 0))
+plot(emaSlow,  "EMA Slow",  color=color.new(color.orange, 0))
+plot(emaTrend, "EMA Trend", color=color.new(color.gray, 0), linewidth=2)
+
+plotshape(longCond,  title="LONG",  style=shape.triangleup,   location=location.belowbar, color=color.green, size=size.small)
+plotshape(shortCond, title="SHORT", style=shape.triangledown, location=location.abovebar, color=color.red,   size=size.small)
+
+// ------------------------- Orders ------------------------------------
+if longCond
+    sl = close - atr * slMult
+    tp = close + atr * tpMult
+    strategy.entry("Long", strategy.long)
+    strategy.exit("Long Exit", from_entry="Long", stop=sl, limit=tp)
+
+if shortCond
+    sl = close + atr * slMult
+    tp = close - atr * tpMult
+    strategy.entry("Short", strategy.short)
+    strategy.exit("Short Exit", from_entry="Short", stop=sl, limit=tp)
+
+// Optional ATR trailing stop (replaces fixed exit if enabled)
+if useTrail and strategy.position_size != 0
+    trailOffset = atr * trailMult
+    if strategy.position_size > 0
+        strategy.exit("Long Trail",  from_entry="Long",  trail_price=close, trail_offset=trailOffset / syminfo.mintick)
+    if strategy.position_size < 0
+        strategy.exit("Short Trail", from_entry="Short", trail_price=close, trail_offset=trailOffset / syminfo.mintick)
+
+// ------------------------- Alerts ------------------------------------
+alertcondition(longCond,  title="LONG signal",  message="LONG {{ticker}} @ {{close}}")
+alertcondition(shortCond, title="SHORT signal", message="SHORT {{ticker}} @ {{close}}")
